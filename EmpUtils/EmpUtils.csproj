@@ -113,6 +113,7 @@
     <Compile Include="QueryRunner.cs" />
     <Compile Include="PageShell.cs" />
     <Compile Include="AppBranding.cs" />
+    <Compile Include="GridClipboard.cs" />
     <Compile Include="Form1.cs">
       <SubType>Form</SubType>
     </Compile>

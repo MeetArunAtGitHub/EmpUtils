@@ -21,6 +21,7 @@ namespace EmpUtils
         internal static void Apply(Form form)
         {
             form.Icon = ApplicationIcon.Value;
+            GridClipboard.Attach(form);
         }
     }
 }

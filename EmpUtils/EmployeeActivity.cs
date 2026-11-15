@@ -88,6 +88,43 @@ namespace EmpUtils
             }
             return result;
         }
+        internal static QuerySpec AvayaCalls(string domain, ActivityWindow window)
+        {
+            // Keep the user's UNION projection: deduplicate complete Avaya records, not UCIDs or dates.
+            const string projection = "SELECT b.ucid, b.acd, b.segstart, b.disposition, " +
+                "b.segstart + ((b.queuetime + b.ringtime) * INTERVAL '1 second') AS dispdatetime, " +
+                "b.dispsplit, b.anslogin, COALESCE(c.item_name, '') AS domainid, b.talktime, b.acwtime, " +
+                "b.ansholdtime, b.queuetime, b.ringtime, b.dispvdn, RIGHT(TRIM(b.calling_pty), 10) AS calling_pty, b.agt_released ";
+            const string filter = " b LEFT JOIN cms_reporting_r17_root.synonyms c ON b.anslogin = c.value AND b.acd = c.acd_no " +
+                "WHERE b.segstart >= @from AND b.segstart < @through AND b.disposition IN (1, 2) " +
+                "AND COALESCE(c.item_type, 'agname') = 'agname' AND (b.duration - b.disptime > 0) " +
+                "AND lower(c.item_name) = lower(@domain) ";
+            var query = new QuerySpec("Qatch", "WITH AvRecords AS (" +
+                projection + "FROM echi_r17_dbo.qorc_ftp_files" + filter + " UNION " +
+                projection + "FROM echi_r17_dbo.qorb_ftp_files" + filter + ") " +
+                "SELECT segstart::date AS CallDateET, COUNT(*) AS AvayaCallCount FROM AvRecords " +
+                "GROUP BY segstart::date ORDER BY segstart::date DESC");
+            query.Add("domain", domain); query.AddTime("from", window.FromEastern); query.AddTime("through", window.ThroughEastern);
+            return query;
+        }
+
+        internal static DataTable MergeCallDays(DataTable qatch, DataTable avaya, ActivityWindow window)
+        {
+            var result = FillCallDays(qatch ?? new DataTable(), window);
+            result.Columns.Add("Avaya calls", typeof(long));
+            foreach (DataRow row in result.Rows)
+            {
+                if (qatch == null)
+                    for (int column = 1; column <= 3; column++) row[column] = DBNull.Value;
+                if (avaya == null) continue;
+                long count = 0;
+                foreach (DataRow source in avaya.Rows)
+                    if (Convert.ToDateTime(source["CallDateET"]).Date == (DateTime)row[0])
+                        count += Convert.ToInt64(source["AvayaCallCount"]);
+                row["Avaya calls"] = count;
+            }
+            return result;
+        }
     }
 
     public partial class Form1
@@ -103,6 +140,12 @@ namespace EmpUtils
         private TextBox activityDays;
         private SplitContainer employeeSplit;
         private bool activitySplitInitialized;
+        private ToolTip callActivityTips;
+        private sealed class CallResults
+        {
+            internal DataTable Qatch, Avaya;
+            internal string QatchStatus = "Loading…", AvayaStatus = "Loading…";
+        }
 
         private void ConfigureEmployeeActivity()
         {
@@ -161,7 +204,11 @@ namespace EmpUtils
             loginGrid = ActivityGrid("employeeLogins"); callGrid = ActivityGrid("employeeCallCounts");
             loginStatus = ActivityLabel("loginActivityStatus"); callStatus = ActivityLabel("callActivityStatus");
             activityPanel.Controls.Add(ActivityCard("Qadence logins • Eastern", loginGrid, loginStatus), 0, 1);
-            activityPanel.Controls.Add(ActivityCard("Qatch daily counts • Eastern", callGrid, callStatus), 1, 1);
+            activityPanel.Controls.Add(ActivityCard("Qatch + Avaya daily counts • Eastern", callGrid, callStatus), 1, 1);
+            new ToolTip(components).SetToolTip(callGrid,
+                "Avaya counts UNION records from qorc/qorb: dispositions 1/2, duration minus disptime > 0. " +
+                "Counts may differ from Qatch. Blank means loading/unavailable; zero means no matching records.");
+            callActivityTips = new ToolTip(components) { AutoPopDelay = 20000 };
             employeeSplit.Panel2.Controls.Add(activityPanel);
             dataGridView1.SelectionChanged += (sender, args) => UpdateActivityEmployee();
             dataGridView1.CurrentCellChanged += (sender, args) => UpdateActivityEmployee();
@@ -244,42 +291,63 @@ namespace EmpUtils
                     " → " + window.ThroughEastern.ToString("yyyy-MM-dd HH:mm") + " ET";
                 loginGrid.DataSource = null; callGrid.DataSource = null;
                 loginStatus.Text = callStatus.Text = "Loading…";
-                await Task.WhenAll(LoadActivityPart(true, domain, window, version, request.Token),
-                    LoadActivityPart(false, domain, window, version, request.Token));
+                var counts = new CallResults();
+                await Task.WhenAll(LoadActivityPart(domain, window, version, request.Token),
+                    LoadCallPart(false, domain, window, version, request.Token, counts),
+                    LoadCallPart(true, domain, window, version, request.Token, counts));
                 if (!IsDisposed && version == activityVersion && activityRequest == request)
                 { activityRequest = null; loadActivity.Enabled = true; cancelActivity.Enabled = false; activityDays.Enabled = true; }
             }
         }
-        private async Task LoadActivityPart(bool logins, string domain, ActivityWindow window, long version, CancellationToken token)
+        private async Task LoadActivityPart(string domain, ActivityWindow window, long version, CancellationToken token)
         {
-            var label = logins ? loginStatus : callStatus;
             try
             {
-                var table = await activityRunner.ExecuteAsync(logins ? ActivityQueries.Logins(domain, window)
-                    : ActivityQueries.Calls(domain, window), token);
+                var table = await activityRunner.ExecuteAsync(ActivityQueries.Logins(domain, window), token);
                 if (IsDisposed || version != activityVersion) return;
                 token.ThrowIfCancellationRequested();
-                if (logins)
-                {
-                    bool partial = table.Rows.Count > 200; if (partial) table.Rows.RemoveAt(200);
-                    loginGrid.DataSource = ActivityQueries.EasternLogins(table);
-                    foreach (DataGridViewColumn column in loginGrid.Columns)
-                        if (column.ValueType == typeof(DateTime)) column.DefaultCellStyle.Format = "yyyy-MM-dd HH:mm:ss";
-                    loginStatus.Text = partial ? "Showing newest 200 sessions; additional sessions exist." : table.Rows.Count + " logins in this window (Eastern).";
-                }
-                else
-                {
-                    callGrid.DataSource = ActivityQueries.FillCallDays(table, window);
-                    callGrid.Columns[0].DefaultCellStyle.Format = "yyyy-MM-dd";
-                    callStatus.Text = "Excl. video uses CallId <> 99999. Today is partial.";
-                }
+                bool partial = table.Rows.Count > 200; if (partial) table.Rows.RemoveAt(200);
+                loginGrid.DataSource = ActivityQueries.EasternLogins(table);
+                foreach (DataGridViewColumn column in loginGrid.Columns)
+                    if (column.ValueType == typeof(DateTime)) column.DefaultCellStyle.Format = "yyyy-MM-dd HH:mm:ss";
+                loginStatus.Text = partial ? "Showing newest 200 sessions; additional sessions exist."
+                    : table.Rows.Count + " logins in this window (Eastern).";
             }
             catch (Exception ex)
             {
                 if (!IsDisposed && version == activityVersion)
-                    label.Text = token.IsCancellationRequested ? "Canceled. Click Load details to retry."
+                    loginStatus.Text = token.IsCancellationRequested ? "Canceled. Click Load details to retry."
                         : "Unavailable: " + ex.Message;
             }
+        }
+        private async Task LoadCallPart(bool avaya, string domain, ActivityWindow window, long version,
+            CancellationToken token, CallResults results)
+        {
+            string state;
+            try
+            {
+                var table = await activityRunner.ExecuteAsync(avaya ? ActivityQueries.AvayaCalls(domain, window)
+                    : ActivityQueries.Calls(domain, window), token);
+                if (IsDisposed || version != activityVersion) return;
+                token.ThrowIfCancellationRequested();
+                if (avaya) results.Avaya = table; else results.Qatch = table;
+                state = table.Rows.Count == 0 ? "No matching calls" : "Loaded";
+            }
+            catch (Exception ex)
+            {
+                if (IsDisposed || version != activityVersion) return;
+                state = token.IsCancellationRequested ? "Canceled" : "Unavailable: " + ex.Message;
+            }
+            if (avaya) results.AvayaStatus = state; else results.QatchStatus = state;
+            // A failed source stays blank; zero is reserved for a successful query with no matching rows.
+            if (results.Qatch != null || results.Avaya != null)
+            {
+                callGrid.DataSource = ActivityQueries.MergeCallDays(results.Qatch, results.Avaya, window);
+                callGrid.Columns[0].DefaultCellStyle.Format = "yyyy-MM-dd";
+            }
+            callStatus.Text = "Qatch: " + results.QatchStatus + " • Avaya: " + results.AvayaStatus + " • Today is partial.";
+            callStatus.AccessibleDescription = callStatus.Text;
+            callActivityTips.SetToolTip(callStatus, callStatus.Text + " Qatch excludes video where CallId <> 99999.");
         }
     }
 }

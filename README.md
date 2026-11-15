@@ -70,11 +70,21 @@ An employee lower-domain expression index could remove the remaining smaller
 employee scan if justified. No indexes were changed for the measured improvement.
 EmpUtils does not execute this script or change any database schema.
 
+## Grid shortcuts and Agent info
+
+- Double-click any nonempty data cell to copy its displayed value, including
+  date/number formatting. This works across all forms and employee activity grids.
+  Headers and blank cells leave the clipboard unchanged.
+- Agent info uses the shared compact layout with Domain ID and department prefix
+  filters, Days (1–90, default 7), Max rows (1–1000, default 200), and Load/Cancel.
+  Both filters apply together. Typing does not query; Load or Enter starts a
+  background query. Its date window uses the database server's GETDATE(), as before.
+
 ## Employee validation (configurable days plus today, Eastern)
 
 After an employee lookup, select the employee row and click **Load details** in
 the activity panel. This explicitly loads Qadence logins and Qatch daily call
-counts in parallel; selecting rows alone never starts these extra queries.
+counts plus Avaya daily counts in parallel; selecting rows alone never starts these extra queries.
 Drag the horizontal divider above the activity panel to give more space to
 employee results or activity. Its position is retained while switching employees
 and changing Days in the current window; both panels have minimum heights.
@@ -106,6 +116,18 @@ time. This replaces the original rolling 72-hour window.
   day (four dates by default), except when the upper bound is exactly midnight. Dates with no calls
   are shown as zero only after a successful query.
   A database failure displays Unavailable, not a misleading zero count.
+- Avaya calls use the Qatch database's `echi_r17_dbo.qorc_ftp_files` and
+  `echi_r17_dbo.qorb_ftp_files`, mapped through `cms_reporting_r17_root.synonyms`
+  using anslogin/value and acd/acd_no. The supplied query's filters are preserved:
+  dispositions 1 or 2, duration minus disptime greater than zero, and agname
+  synonyms matched to the selected Domain ID. `AgentsToIgnore` is omitted as requested.
+  `segstart` is treated as Eastern time, with the same inclusive start and exclusive
+  end as Qatch. Counts are grouped by segstart date after UNION deduplicates the
+  supplied complete record projection. These are record counts, not distinct UCIDs;
+  transfers/segments and source coverage can make them differ from Qatch counts.
+  Each count source loads independently. A successful query with no matching rows
+  shows zero; a failed or pending source stays blank. Hover over the status for
+  the full source error. Only the selected employee's aggregate counts are requested.
 - Eastern timestamps without offsets cannot distinguish the duplicated hour at
   the autumn DST transition. An exact event-level distinction during that hour
   requires an offset/UTC timestamp in the source data.
