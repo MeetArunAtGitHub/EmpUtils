@@ -1,83 +1,50 @@
 using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Configuration;
-using System.Data;
-using System.Data.SqlClient;
-using System.Diagnostics;
-using System.Drawing;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace EmpUtils
 {
     public partial class AgentMachineInfo : Form
     {
-        Stopwatch sw;
-        public AgentMachineInfo()
+        private readonly PageShell shell;
+        private readonly TextBox days = new TextBox { Name = "agentInfoDays", Text = "7" };
+        private readonly TextBox maxRows = new TextBox { Name = "agentInfoMaxRows", Text = "200" };
+        public AgentMachineInfo() : this(new QueryRunner()) { }
+        internal AgentMachineInfo(IQueryRunner runner)
         {
-            InitializeComponent();
+            InitializeComponent(); AppBranding.Apply(this);
+            button2.Text = "Load agent info";
+            shell = new PageShell(this, "Agent info", dataGridView1, lblStatus,
+                new[] { new[] { new PageField("Domain ID starts with", txtDomain),
+                    new PageField("Department starts with", txtResource),
+                    new PageField("Days (1–90, server time)", days),
+                    new PageField("Max rows (1–1000)", maxRows) } }, new[] { button2 }, runner);
+            lblStatus.Text = "Last 7 days by default. Enter filters and click Load; typing does not query. Double-click a cell to copy.";
         }
-
-        string prevFilterCondition = string.Empty;
-        private void button2_Click(object sender, EventArgs e)
+        internal QuerySpec BuildQuery()
         {
-            LoadMachineInfo(prevFilterCondition);
+            int dayCount;
+            if (!int.TryParse(days.Text, out dayCount) || dayCount < 1 || dayCount > 90)
+                throw new ArgumentException("Days must be a whole number between 1 and 90.");
+            int rowCount = QueryFilters.Rows(maxRows.Text);
+            var query = new QuerySpec("Telephony",
+                "SELECT TOP (@rows) DomainId, MachineName, MachineIP, CreatedDt, ProgramCode, Extension, " +
+                "Status, DepartmentCode, CreatedBy FROM agentmachineinfo " +
+                "WHERE CreatedDt > DATEADD(day, -@days, GETDATE()) ", true);
+            query.Add("rows", rowCount); query.Add("days", dayCount);
+            AddPrefix(query, "DomainId", "domain", txtDomain.Text);
+            AddPrefix(query, "DepartmentCode", "department", txtResource.Text);
+            query.Sql += " ORDER BY CreatedDt DESC, DomainId";
+            return query;
         }
-        string LoadMachineInfo(string strFilterCondition = "")
+        private static void AddPrefix(QuerySpec query, string column, string name, string value)
         {
-            sw = Stopwatch.StartNew();
-            this.Cursor = Cursors.WaitCursor;
-            string connectionString = Utilities.Decode(ConfigurationManager.ConnectionStrings["Telephony"].ConnectionString);
-            string query = "Select Top 200 DomainId, MachineName, MachineIP, CreatedDt, ProgramCode, Extension, Status, DepartmentCode, CreatedBy from agentmachineinfo " +
-                $" Where createddt > Getdate()-7 {strFilterCondition} " +
-                " Order by CreatedDt Desc, DomainId";
-            string errMessage = string.Empty;
-            try
-            {
-                using (SqlConnection connection = new SqlConnection(connectionString))
-                {
-                    SqlCommand command = new SqlCommand(query, connection);
-                    connection.Open();
-                    SqlDataAdapter da = new SqlDataAdapter(command);
-                    DataSet ds = new DataSet();
-                    da.Fill(ds);
-                    dataGridView1.DataSource = ds.Tables[0];
-                    dataGridView1.AutoSize = true;
-                    dataGridView1.AutoResizeColumns();
-                }
-            }
-            catch (Exception ex)
-            {
-                errMessage = ex.Message;
-                MessageBox.Show($"Error Loading details, Error: + {ex.Message + ex.StackTrace}");
-            }
-            finally
-            {
-                prevFilterCondition = strFilterCondition;
-                this.Cursor = Cursors.Default;
-            }
-            sw.Stop();
-            lblStatus.Text = $"Loaded in {sw.Elapsed} ms";
-            return errMessage;
+            if (string.IsNullOrWhiteSpace(value)) return;
+            // SQL Server also treats '[' as a LIKE metacharacter.
+            query.Add(name, QueryFilters.Prefix(value).Replace("[", "~["));
+            query.Sql += " AND " + column + " LIKE @" + name + " ESCAPE '~' ";
         }
-
-        private void txtDomain_TextChanged(object sender, EventArgs e)
-        {
-            string filterCondition = string.Empty;
-            filterCondition = $" and DomainId like '{txtDomain.Text}%' ";
-            LoadMachineInfo(filterCondition);
-        }
-
-        private void txtResource_TextChanged(object sender, EventArgs e)
-        {
-            string filterCondition = string.Empty;
-            filterCondition = $" and DepartmentCode like '{txtResource.Text}%' ";
-            LoadMachineInfo(filterCondition);
-        }
-
-       
+        private async void button2_Click(object sender, EventArgs e) => await shell.LoadAsync(BuildQuery);
+        private void txtDomain_TextChanged(object sender, EventArgs e) { }
+        private void txtResource_TextChanged(object sender, EventArgs e) { }
     }
 }

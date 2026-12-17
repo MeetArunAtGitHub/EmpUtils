@@ -18,6 +18,7 @@ namespace EmpUtils
         public CallbarAgent()
         {
             InitializeComponent();
+            AppBranding.Apply(this);
         }
 
         private void button1_Click(object sender, EventArgs e)
@@ -83,7 +84,7 @@ namespace EmpUtils
             // Change color based on the value
             if (callDuration < 10)
             {
-                row.DefaultCellStyle.BackColor = Color.LightGray;
+                row.DefaultCellStyle.BackColor = LowLightTheme.ShortCallBackground;
             }
         }
 
