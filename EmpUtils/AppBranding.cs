@@ -18,10 +18,11 @@ namespace EmpUtils
             }
         });
 
-        internal static void Apply(Form form)
+        internal static void Apply(Form form, bool themeSelector = true)
         {
             form.Icon = ApplicationIcon.Value;
             GridClipboard.Attach(form);
+            LowLightTheme.Install(form, themeSelector);
         }
     }
 }

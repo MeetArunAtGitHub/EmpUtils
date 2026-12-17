@@ -16,6 +16,7 @@ namespace EmpUtils
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            LowLightTheme.LoadPreference();
             Application.Run(new Form1());
         }
     }

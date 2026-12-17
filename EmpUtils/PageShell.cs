@@ -120,6 +120,14 @@ namespace EmpUtils
             form.ResumeLayout(true);
         }
 
+        internal void AddActionField(string caption, Control input, int width = 105)
+        {
+            var label = new Label { Text = caption, AutoSize = true, Margin = new Padding(0, 9, 5, 0) };
+            input.Width = width; input.Margin = new Padding(0, 5, 8, 0);
+            actions.Controls.Add(label); actions.Controls.SetChildIndex(label, 0);
+            actions.Controls.Add(input); actions.Controls.SetChildIndex(input, 1);
+        }
+
         internal async Task LoadAsync(Func<QuerySpec> build)
         {
             if (current != null) return;

@@ -134,7 +134,7 @@ namespace EmpUtils
             // Change color based on the value
             if (statusValue == "Resigned" || statusValue == "Terminated")
             {
-                row.DefaultCellStyle.BackColor = Color.LightGoldenrodYellow;
+                row.DefaultCellStyle.BackColor = LowLightTheme.WarningBackground;
             }
         }
 

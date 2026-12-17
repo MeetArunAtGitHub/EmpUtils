@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Drawing;
 using System.Threading;
@@ -224,7 +225,7 @@ namespace EmpUtils
                 AllowUserToAddRows = false, AllowUserToDeleteRows = false, RowHeadersVisible = false,
                 BackgroundColor = Color.White, BorderStyle = BorderStyle.None, EnableHeadersVisualStyles = false,
                 ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle { BackColor = Color.FromArgb(229, 236, 245), ForeColor = ForeColor },
-                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.DisplayedCells, Margin = new Padding(0) };
+                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None, Margin = new Padding(0) };
         }
         private Control ActivityCard(string title, DataGridView grid, Label status)
         {
@@ -269,7 +270,7 @@ namespace EmpUtils
         private bool TryActivityDays(out int days)
         {
             bool valid = int.TryParse(activityDays.Text, out days) && days >= 1 && days <= 90;
-            activityDays.BackColor = valid ? Color.White : Color.MistyRose;
+            activityDays.BackColor = valid ? LowLightTheme.Input : LowLightTheme.ErrorBackground;
             return valid;
         }
         internal async Task LoadEmployeeActivityAsync()
@@ -310,6 +311,7 @@ namespace EmpUtils
                 loginGrid.DataSource = ActivityQueries.EasternLogins(table);
                 foreach (DataGridViewColumn column in loginGrid.Columns)
                     if (column.ValueType == typeof(DateTime)) column.DefaultCellStyle.Format = "yyyy-MM-dd HH:mm:ss";
+                loginGrid.AutoResizeColumns(DataGridViewAutoSizeColumnsMode.DisplayedCells);
                 loginStatus.Text = partial ? "Showing newest 200 sessions; additional sessions exist."
                     : table.Rows.Count + " logins in this window (Eastern).";
             }
@@ -342,8 +344,13 @@ namespace EmpUtils
             // A failed source stays blank; zero is reserved for a successful query with no matching rows.
             if (results.Qatch != null || results.Avaya != null)
             {
+                var widths = new Dictionary<string, int>();
+                foreach (DataGridViewColumn column in callGrid.Columns) widths[column.Name] = column.Width;
                 callGrid.DataSource = ActivityQueries.MergeCallDays(results.Qatch, results.Avaya, window);
                 callGrid.Columns[0].DefaultCellStyle.Format = "yyyy-MM-dd";
+                callGrid.AutoResizeColumns(DataGridViewAutoSizeColumnsMode.DisplayedCells);
+                foreach (DataGridViewColumn column in callGrid.Columns)
+                    if (widths.ContainsKey(column.Name)) column.Width = widths[column.Name];
             }
             callStatus.Text = "Qatch: " + results.QatchStatus + " • Avaya: " + results.AvayaStatus + " • Today is partial.";
             callStatus.AccessibleDescription = callStatus.Text;

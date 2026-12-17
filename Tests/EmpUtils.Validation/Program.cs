@@ -39,13 +39,13 @@ internal static class Program
             table.Rows.Add("sample.agent", "Synthetic validation row"); return Task.FromResult(table);
         }
     }
-    private static void Show(Form form)
+    internal static void Show(Form form)
     {
         form.WindowState = FormWindowState.Normal;
         form.ShowInTaskbar = false; form.StartPosition = FormStartPosition.Manual;
         form.Location = new Point(-30000, -30000); form.Show(); Application.DoEvents();
     }
-    private static void Layout(Form form, string file)
+    internal static void Layout(Form form, string file)
     {
         foreach (int width in new[] { 1020, 1500 })
         {
@@ -70,7 +70,8 @@ internal static class Program
             {
                 var bounds = control.RectangleToScreen(control.ClientRectangle);
                 for (Control ancestor = control.Parent; ancestor != null && ancestor != form; ancestor = ancestor.Parent)
-                    Assert(ancestor.RectangleToScreen(ancestor.ClientRectangle).Contains(bounds), "Clipped: " + form.Text + "/" + control.Name);
+                    Assert(ancestor.RectangleToScreen(ancestor.ClientRectangle).Contains(bounds), "Clipped: " + form.Text + "/" + control.Name
+                        + " in " + ancestor.GetType().Name + " " + bounds + " vs " + ancestor.RectangleToScreen(ancestor.ClientRectangle));
             }
             if (!(control is DataGridView)) CheckBounds(form, control);
         }
@@ -552,8 +553,350 @@ internal static class Program
         }
         foreach (Control child in parent.Controls) CheckCopyHandlers(child, eventsProperty, eventKey);
     }
+    private static Color CellBackground(DataGridView grid, int row, int column)
+    {
+        grid.Refresh(); Application.DoEvents();
+        using (var bitmap = new Bitmap(grid.Width, grid.Height))
+        {
+            grid.DrawToBitmap(bitmap, grid.ClientRectangle);
+            var bounds = grid.GetCellDisplayRectangle(column, row, false);
+            return bitmap.GetPixel(bounds.Right - 12, bounds.Bottom - 6);
+        }
+    }
+    private static void GridFeedbackAndWidths()
+    {
+        using (var form = new Logging(new FakeRunner()))
+        {
+            Show(form); form.ClientSize = new Size(1500, 760);
+            var grid = Find<DataGridView>(form, "dataGridView1");
+            var data = new DataTable(); data.Columns.Add("Message"); data.Columns.Add("LogLevel", typeof(int));
+            data.Rows.Add("Synthetic error", 3); data.Rows.Add("Synthetic info", 2); data.Rows.Add("No level", DBNull.Value);
+            grid.DataSource = data; grid.Columns["Message"].Width = 680; Application.DoEvents();
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.ErrorSelection, "Selected level 3 must have a light red background.");
+            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.ErrorBackground, "Unselected level 3 must have a light red background.");
+            Assert(CellBackground(grid, 1, 0) != LowLightTheme.ErrorBackground, "Other levels must keep their normal colors.");
+            Assert(CellBackground(grid, 2, 0) != LowLightTheme.ErrorBackground, "Missing levels must not be marked as errors.");
+            grid.CurrentCell = grid.Rows[0].Cells[0];
+            GridClipboard.CopyCell(grid, 0, 0, text => { });
+            Assert(GridClipboard.IsHighlighted(grid, 0), "Successful copy must highlight its row.");
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.CopyBackground, "Copy yellow must be visible over selected error red.");
+            Layout(form, "logging-copy-feedback");
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            PumpUntil(() => !GridClipboard.IsHighlighted(grid, 0));
+            Assert(watch.Elapsed.TotalSeconds >= 4, "Copy highlight must last approximately five seconds.");
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.ErrorSelection, "Copy expiry must restore error selection color.");
+            Assert(grid.Columns["Message"].Width == 680, "Repaint and animation must preserve the user's Message width.");
+            GridClipboard.CopyCell(grid, 0, 0, text => { });
+            GridClipboard.CopyCell(grid, 1, 0, text => { });
+            Assert(!GridClipboard.IsHighlighted(grid, 0) && GridClipboard.IsHighlighted(grid, 1), "New copy must move feedback to the latest row.");
+            try { GridClipboard.CopyCell(grid, 2, 0, text => { throw new InvalidOperationException("Synthetic clipboard failure"); }); }
+            catch (InvalidOperationException) { }
+            Assert(!GridClipboard.IsHighlighted(grid, 2), "Failed copy must not indicate success.");
+            grid.Sort(grid.Columns["Message"], System.ComponentModel.ListSortDirection.Ascending);
+            Assert(Enumerable.Range(0, grid.Rows.Count).All(i => !GridClipboard.IsHighlighted(grid, i)), "Sorting must clear feedback safely.");
+            Assert(grid.Columns["Message"].Width == 680, "Sorting must preserve manual column width.");
+            grid.DataSource = new DataTable();
+            Layout(form, "logging-no-level");
+        }
+        var runner = new ActivityRunner { Delay = true };
+        using (var form = new Form1(runner))
+        {
+            Show(form); Employees(form); var load = form.LoadEmployeeActivityAsync();
+            runner.Complete(0); runner.Complete(1); Application.DoEvents();
+            var counts = Find<DataGridView>(form, "employeeCallCounts");
+            var logins = Find<DataGridView>(form, "employeeLogins");
+            Assert(counts.AutoSizeColumnsMode == DataGridViewAutoSizeColumnsMode.None
+                && logins.AutoSizeColumnsMode == DataGridViewAutoSizeColumnsMode.None, "Activity columns must allow manual widths.");
+            counts.Columns[0].Width = 260; logins.Columns[0].Width = 300;
+            runner.Complete(2); PumpUntil(() => load.IsCompleted); counts.Refresh(); logins.Refresh();
+            Assert(counts.Columns[0].Width == 260, "Late Avaya results must preserve user-resized count columns.");
+            Assert(logins.Columns[0].Width == 300, "Login repaint must preserve user-resized columns.");
+            GridClipboard.CopyCell(counts, 0, 0, text => { }); counts.DataSource = null;
+            Assert(!GridClipboard.IsHighlighted(counts, 0), "Rebinding must clear copy feedback.");
+        }
+    }
+    private static void AnalyticsResultTotals()
+    {
+        using (var form = new Qatch())
+        {
+            Show(form);
+            var details = new DataTable(); details.Columns.Add("calldetailid", typeof(long));
+            details.Columns.Add("department"); details.Columns.Add("statecode"); details.Columns.Add("audiofile");
+            details.Rows.Add(101L, "A", "CA", "one.wav"); details.Rows.Add(101L, "A", "CA", "one-video.vnc");
+            details.Rows.Add(102L, "B", "NY", "two.wav");
+            form.DisplayAnalyticsResults(details, TimeSpan.FromMilliseconds(120));
+            Assert(Find<Label>(form, "lblStatus").Text.Contains("Total calls loaded: 2"), "Detail totals must count distinct calls.");
+            var grid = Find<DataGridView>(form, "dataGridView1");
+            Assert(grid.Columns["department"].DisplayIndex == grid.Columns.Count - 2
+                && grid.Columns["statecode"].DisplayIndex == grid.Columns.Count - 1, "Department and StateCode must be the last columns.");
+            var summary = new DataTable(); summary.Columns.Add("ProgCode"); summary.Columns.Add("callcount", typeof(long));
+            summary.Rows.Add("A", 12L); summary.Rows.Add("B", 8L); summary.Rows.Add("C", DBNull.Value);
+            form.DisplayAnalyticsResults(summary, TimeSpan.FromSeconds(1));
+            Assert(Find<Label>(form, "lblStatus").Text.Contains("Total calls loaded: 20"), "Summary total must sum loaded groups.");
+            summary.Rows.Clear(); form.DisplayAnalyticsResults(summary, TimeSpan.Zero);
+            Assert(Find<Label>(form, "lblStatus").Text.Contains("Total calls loaded: 0"), "Empty results must show zero loaded calls.");
+            form.ClientSize = new Size(1500, 760);
+            var recordings = new DataTable(); recordings.Columns.Add("AudioFile"); recordings.Columns.Add("AudioFileLocation");
+            recordings.Columns.Add("VideoFileLocation"); recordings.Columns.Add("CallDuration");
+            recordings.Rows.Add("both-aws.wav", "AWS-bucket/audio", "aws-bucket/video", "2");
+            recordings.Rows.Add("not-moved.wav", @"\\server\recordings", "aws-video", "2");
+            recordings.Rows.Add("blank.wav", DBNull.Value, "aws-video", "30");
+            recordings.Rows.Add("audio-only.wav", "aws-bucket", DBNull.Value, "30");
+            recordings.Rows.Add("short.wav", "aws-bucket", "other", "2");
+            form.DisplayAnalyticsResults(recordings, TimeSpan.FromMilliseconds(20));
+            grid.Columns[0].Width = 300; grid.CurrentCell = grid.Rows[3].Cells[0];
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.SuccessBackground, "Both AWS locations must be light green, even for short calls.");
+            Assert(CellBackground(grid, 1, 0) == LowLightTheme.ErrorBackground, "Non-AWS audio must be light red, even for short calls.");
+            Assert(CellBackground(grid, 2, 0) == LowLightTheme.ErrorBackground, "Blank audio location must be light red.");
+            grid.CurrentCell = grid.Rows[0].Cells[0];
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.SuccessSelection, "Selected AWS rows must remain green.");
+            Assert(CellBackground(grid, 3, 0) != LowLightTheme.SuccessBackground, "AWS audio alone must not imply both recordings moved.");
+            Assert(CellBackground(grid, 4, 0).ToArgb() == LowLightTheme.ShortCallBackground.ToArgb(), "Existing short-call gray must remain for neutral rows.");
+            grid.CurrentCell = grid.Rows[1].Cells[0];
+            Assert(CellBackground(grid, 1, 0) == LowLightTheme.ErrorSelection, "Selected non-AWS audio rows must remain red.");
+            Layout(form, "analytics-storage-status");
+            GridClipboard.CopyCell(grid, 1, 0, text => { });
+            Assert(CellBackground(grid, 1, 0) == LowLightTheme.CopyBackground, "Yellow copy feedback must override storage colors.");
+            var noLocations = new DataTable(); noLocations.Columns.Add("CallCount", typeof(long)); noLocations.Rows.Add(3L);
+            form.DisplayAnalyticsResults(noLocations, TimeSpan.Zero);
+            Assert(CellBackground(grid, 0, 0) != LowLightTheme.ErrorSelection, "Summary rows must not inherit prior storage colors.");
+        }
+    }
+    private static void AnalyticsCategoriesAndSort()
+    {
+        using (var form = new Qatch())
+        {
+            Show(form);
+            var sort = Find<ComboBox>(form, "cmbSortDirection");
+            for (int view = 1; view <= 4; view++) Assert(form.AnalyticsOrderBy(view).Contains("DESC"), "Default query order must be descending.");
+            sort.SelectedIndex = 1;
+            for (int view = 1; view <= 4; view++) Assert(!form.AnalyticsOrderBy(view).Contains("DESC"), "Ascending order must apply in every view.");
+            Assert(form.AnalyticsOrderBy(3).StartsWith(" ORDER BY 2 ASC"), "Program summary must sort by count.");
+            Assert(form.AnalyticsOrderBy(4).Contains("1 ASC, 3 ASC"), "Client summary must sort by date then count.");
+            var detail = new DataTable(); detail.Columns.Add("CallDetailId", typeof(long)); detail.Columns.Add("CallId", typeof(long));
+            detail.Columns.Add("AudioFile"); detail.Columns.Add("AudioFileLocation"); detail.Columns.Add("VideoFileLocation");
+            detail.Rows.Add(1L, 99999L, "overlap_Audio_r.wav", DBNull.Value, "aws-video");
+            detail.Rows.Add(2L, 999L, "livevox_Audio_r.wav", "aws-audio", "aws-video");
+            detail.Rows.Add(3L, 123L, "call_AUDIO_R.wav", "aws-audio", "aws-video");
+            detail.Rows.Add(3L, 123L, "duplicate.wav", "aws-audio", "aws-video");
+            detail.Rows.Add(4L, 124L, "other.wav", "local", "local");
+            detail.Rows.Add(5L, DBNull.Value, "call_Audio_r_extra.wav", "aws-audio", "aws-video");
+            form.DisplayAnalyticsResults(detail, TimeSpan.Zero);
+            string status = Find<Label>(form, "lblStatus").Text;
+            Assert(status.Contains("Total calls loaded: 5") && status.Contains("Video-only: 1") && status.Contains("LiveVox: 1")
+                && status.Contains("ReQorder: 2") && status.Contains("Other: 1"), "Call type counts must be distinct and prioritize explicit CallIds.");
+            var grid = Find<DataGridView>(form, "dataGridView1");
+            grid.Columns[0].Width = 220; grid.CurrentCell = grid.Rows[4].Cells[0];
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.SuccessBackground, "Video-only AWS rows must ignore missing audio locations.");
+            detail.Rows[0]["AudioFileLocation"] = "aws-audio"; detail.Rows[0]["VideoFileLocation"] = "local-video";
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.ErrorBackground, "Video-only local video must be red despite AWS audio.");
+            detail.Rows[0]["VideoFileLocation"] = DBNull.Value;
+            Assert(CellBackground(grid, 0, 0) == LowLightTheme.ErrorBackground, "Video-only missing video location must be red.");
+            detail.Rows[0]["VideoFileLocation"] = "AWS-video";
+            Layout(form, "analytics-call-types");
+            var summary = new DataTable(); summary.Columns.Add("Program");
+            foreach (string column in new[] { "CallCount", "VideoOnlyCount", "LiveVoxCount", "ReQorderCount" }) summary.Columns.Add(column, typeof(long));
+            summary.Rows.Add("A", 20L, 2L, 4L, 6L); summary.Rows.Add("B", 30L, 3L, 2L, 14L);
+            form.DisplayAnalyticsResults(summary, TimeSpan.Zero); status = Find<Label>(form, "lblStatus").Text;
+            Assert(status.Contains("Total calls loaded: 50") && status.Contains("Video-only: 5") && status.Contains("LiveVox: 6")
+                && status.Contains("ReQorder: 20") && status.Contains("Other: 19"), "Summary category totals must sum loaded groups.");
+            Assert((long)summary.Rows[0]["OtherCount"] == 8L, "Summary rows must include other-call counts.");
+            Assert(Qatch.SummaryCategoryProjection.Contains("EXISTS") && Qatch.SummaryCategoryProjection.Contains("'_audio_r'")
+                && !Qatch.SummaryCategoryProjection.Contains("LIKE") && Qatch.SummaryCategoryProjection.Contains("IS DISTINCT FROM 99999"), "Summary classification must avoid duplicate recording rows and wildcard underscores.");
+            Find<Button>(form, "clearFiltersButton").PerformClick();
+            Assert(sort.SelectedIndex == 0, "Reset must restore descending order.");
+        }
+    }
+    private static double Contrast(Color first, Color second)
+    {
+        Func<Color, double> luminance = color =>
+        {
+            Func<byte, double> channel = value => value / 255.0 <= 0.04045 ? value / 255.0 / 12.92
+                : Math.Pow((value / 255.0 + 0.055) / 1.055, 2.4);
+            return 0.2126 * channel(color.R) + 0.7152 * channel(color.G) + 0.0722 * channel(color.B);
+        };
+        double a = luminance(first), b = luminance(second);
+        return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+    }
+    private static void LowLightAppearance()
+    {
+        foreach (var background in new[] { LowLightTheme.Window, LowLightTheme.Surface, LowLightTheme.Input,
+            LowLightTheme.Header, LowLightTheme.Selection, LowLightTheme.ErrorBackground, LowLightTheme.ErrorSelection,
+            LowLightTheme.SuccessBackground, LowLightTheme.SuccessSelection, LowLightTheme.ShortCallBackground })
+            Assert(Contrast(LowLightTheme.Text, background) >= 4.5, "Dark surfaces must retain readable text contrast.");
+        Assert(Contrast(LowLightTheme.CopyText, LowLightTheme.CopyBackground) >= 4.5, "Copy feedback text must be readable.");
+        Assert(Contrast(LowLightTheme.Muted, LowLightTheme.Surface) >= 4.5, "Secondary labels must remain readable.");
+        var fake = new FakeRunner();
+        foreach (var form in new Form[] { new Form1(fake), new Qatch(), new Resource(fake), new Qadence(fake),
+            new Logging(fake), new AgentMachineInfo(fake), new CallbarAgent() })
+        using (form)
+        {
+            Show(form);
+            Assert(form.BackColor == LowLightTheme.Window, "Every form must use the low-light background: " + form.Text);
+            var grid = Find<DataGridView>(form, "dataGridView1");
+            Assert(grid.BackgroundColor == LowLightTheme.Surface && grid.DefaultCellStyle.ForeColor == LowLightTheme.Text,
+                "Empty grids and data text must use the shared low-light palette.");
+            Assert(Contrast(grid.DefaultCellStyle.ForeColor, grid.DefaultCellStyle.BackColor) >= 4.5, "Grid text contrast insufficient.");
+            if (form is Form1 home)
+            {
+                Employees(home);
+                var days = Find<TextBox>(home, "employeeActivityDays"); days.Text = "8";
+                Assert(days.BackColor == LowLightTheme.Input, "Changing Days must not restore a bright white input.");
+                var dynamicInput = new TextBox(); home.Controls.Add(dynamicInput);
+                Assert(dynamicInput.BackColor == LowLightTheme.Input, "Dynamically added controls must inherit the theme.");
+                home.Controls.Remove(dynamicInput); dynamicInput.Dispose();
+            }
+            Layout(form, "low-light-" + form.GetType().Name);
+        }
+        Assert(fake.Calls == 0, "Applying appearance must not trigger database queries.");
+    }
+    private static void ThemeSwitchingAndPersistence()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "EmpUtils-Theme-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "appearance.xml");
+        var originalStore = LowLightTheme.PreferenceStore;
+        bool originalDark = LowLightTheme.IsDark;
+        try
+        {
+            var store = new ThemePreferenceStore(path);
+            Assert(store.LoadDark(), "First run must preserve the dark default.");
+            store.Save(false); Assert(!new ThemePreferenceStore(path).LoadDark(), "Light preference must survive a new store instance.");
+            store.Save(true); Assert(new ThemePreferenceStore(path).LoadDark(), "Dark preference must overwrite the previous choice.");
+            File.WriteAllText(path, "<Appearance version='1' theme='Light'><broken");
+            Assert(store.LoadDark(), "Malformed settings must safely fall back to Dark.");
+            File.WriteAllText(path, "<Appearance version='99' theme='Light'/>");
+            Assert(store.LoadDark(), "Unknown settings version must safely fall back to Dark.");
+            LowLightTheme.PreferenceStore = store;
+            LowLightTheme.ChangeTheme(true, false);
+            var runner = new FakeRunner();
+            using (var home = new Form1(runner))
+            using (var analytics = new Qatch())
+            using (var logging = new Logging(runner))
+            {
+                Show(home); Show(analytics); Show(logging);
+                var homeSelector = Find<ComboBox>(home, "themeSelector");
+                var analyticsSelector = Find<ComboBox>(analytics, "themeSelector");
+                var loggingSelector = Find<ComboBox>(logging, "themeSelector");
+                var filter = Find<TextBox>(analytics, "txtDomainid"); filter.Text = "sample.agent";
+                var table = new DataTable(); table.Columns.Add("CallDetailId", typeof(long)); table.Columns.Add("CallId", typeof(long));
+                table.Columns.Add("AudioFile"); table.Columns.Add("AudioFileLocation"); table.Columns.Add("VideoFileLocation");
+                table.Rows.Add(1L, 123L, "sample_Audio_r.wav", "local", "local");
+                analytics.DisplayAnalyticsResults(table, TimeSpan.Zero);
+                var grid = Find<DataGridView>(analytics, "dataGridView1"); grid.Columns[0].Width = 240;
+                string status = Find<Label>(analytics, "lblStatus").Text;
+                var dates = Find<DateTimePicker>(analytics, "startDate").Value;
+                homeSelector.SelectedIndex = 0; Application.DoEvents();
+                Assert(!LowLightTheme.IsDark && !new ThemePreferenceStore(path).LoadDark(), "Choosing Light must persist it immediately.");
+                Assert(analyticsSelector.SelectedIndex == 0 && loggingSelector.SelectedIndex == 0, "Selectors must stay synchronized.");
+                Assert(home.BackColor == Color.FromArgb(243, 246, 250) && grid.BackgroundColor.ToArgb() == Color.White.ToArgb(),
+                    "Light must apply to every open form and grid.");
+                Assert(grid.DataSource == table && grid.Columns[0].Width == 240 && filter.Text == "sample.agent"
+                    && dates == Find<DateTimePicker>(analytics, "startDate").Value && status == Find<Label>(analytics, "lblStatus").Text,
+                    "Switching themes must preserve results, filters, dates, widths, and status.");
+                Assert(CellBackground(grid, 0, 0) == LowLightTheme.ErrorSelection, "Storage tint must use the active Light palette.");
+                foreach (var background in new[] { LowLightTheme.Window, LowLightTheme.Surface, LowLightTheme.Input,
+                    LowLightTheme.Header, LowLightTheme.Selection, LowLightTheme.ErrorBackground, LowLightTheme.ErrorSelection,
+                    LowLightTheme.SuccessBackground, LowLightTheme.SuccessSelection })
+                    Assert(Contrast(LowLightTheme.Text, background) >= 4.5, "Light theme text contrast insufficient.");
+                Assert(Contrast(LowLightTheme.CopyText, LowLightTheme.CopyBackground) >= 4.5, "Light copy feedback contrast insufficient.");
+                Layout(home, "theme-switch-home-light"); Layout(analytics, "theme-switch-analytics-light");
+                using (var newPage = new AgentMachineInfo(runner))
+                {
+                    Show(newPage);
+                    Assert(Find<ComboBox>(newPage, "themeSelector").SelectedIndex == 0 && newPage.BackColor == LowLightTheme.Window,
+                        "New pages must open with the current theme.");
+                }
+                analyticsSelector.SelectedIndex = 1; Application.DoEvents();
+                Assert(LowLightTheme.IsDark && new ThemePreferenceStore(path).LoadDark(), "Choosing Dark must persist it immediately.");
+                Assert(homeSelector.SelectedIndex == 1 && loggingSelector.SelectedIndex == 1, "Changing from a child form must update all selectors.");
+                Assert(grid.DataSource == table && grid.Columns[0].Width == 240 && grid.BackgroundColor == LowLightTheme.Surface,
+                    "Returning to Dark must preserve the grid.");
+                Layout(home, "theme-switch-home-dark"); Layout(analytics, "theme-switch-analytics-dark");
+                store.Save(false);
+                LowLightTheme.LoadPreference();
+                Assert(!LowLightTheme.IsDark && homeSelector.SelectedIndex == 0, "Startup loading must restore the saved theme.");
+                Assert(runner.Calls == 0, "Theme switching must not cause database requests.");
+            }
+        }
+        finally
+        {
+            LowLightTheme.PreferenceStore = originalStore; LowLightTheme.ChangeTheme(originalDark, false);
+            foreach (string file in Directory.GetFiles(folder)) File.Delete(file);
+            Directory.Delete(folder);
+        }
+    }
+    private static void LoggingOrderAndClipboardShortcuts()
+    {
+        var runner = new FakeRunner();
+        using (var form = new Logging(runner))
+        {
+            Show(form);
+            var sort = Find<ComboBox>(form, "logSortDirection");
+            Assert(form.BuildQuery(false).Sql.EndsWith("ORDER BY tl.LogDateTime DESC"), "Logging must default to newest first.");
+            Assert(form.BuildQuery(true).Sql.EndsWith("ORDER BY ErrorCount DESC"), "Error summary must default to highest count first.");
+            sort.SelectedIndex = 1;
+            Assert(form.BuildQuery(false).Sql.EndsWith("ORDER BY tl.LogDateTime ASC")
+                && form.BuildQuery(true).Sql.EndsWith("ORDER BY ErrorCount ASC"), "Both Logging views must support ascending order.");
+            var domain = Find<TextBox>(form, "txtDomainid"); domain.Text = "typed.agent";
+            Keys modifiers = Keys.None; string clipboard = "  clipboard.agent\r\n"; int reads = 0;
+            form.ReadShortcutModifiers = () => modifiers;
+            form.ReadClipboardText = () => { reads++; return clipboard; };
+            var load = Find<Button>(form, "button1"); load.PerformClick();
+            PumpUntil(() => runner.Calls == 1);
+            Assert(reads == 0 && runner.Last.Parameters["domain"].Equals("typed.agent"), "Normal Logging load must use typed domain without reading clipboard.");
+            modifiers = Keys.Control | Keys.Shift;
+            load.PerformClick(); PumpUntil(() => runner.Calls == 2);
+            Assert(reads == 1 && domain.Text == "clipboard.agent" && runner.Last.Parameters["domain"].Equals("clipboard.agent"), "Ctrl-load must trim and parameterize clipboard Domain ID.");
+            Assert(runner.Last.Sql.EndsWith("ORDER BY tl.LogDateTime ASC"), "Ctrl-load must preserve sort direction.");
+            foreach (string invalid in new[] { "", "   ", "one\r\ntwo", "one\ttwo", "one\u2028two", new string('x', 65) })
+            {
+                clipboard = invalid; load.PerformClick();
+                Assert(runner.Calls == 2 && domain.Text == "clipboard.agent", "Invalid clipboard must not start Logging query or overwrite domain.");
+                Assert(Find<Label>(form, "lblStatus").Text.Contains("No query was run"), "Clipboard rejection must explain that no query ran.");
+            }
+            form.ReadClipboardText = () => { throw new System.Runtime.InteropServices.ExternalException("Synthetic busy clipboard"); };
+            load.PerformClick();
+            Assert(runner.Calls == 2 && Find<Label>(form, "lblStatus").Text.Contains("busy"), "Busy clipboard must stop Logging load.");
+            Find<Button>(form, "button2").PerformClick(); PumpUntil(() => runner.Calls == 3);
+            Assert(runner.Last.Sql.Contains("GROUP BY") && domain.Text == "clipboard.agent", "Error summary must not read clipboard.");
+            Layout(form, "logging-sort-and-clipboard");
+        }
+        var queries = new List<string>();
+        using (var form = new Qatch((query, filter) => { queries.Add(query + filter); return ""; }))
+        {
+            Show(form);
+            var domain = Find<TextBox>(form, "txtDomainid"); domain.Text = "typed.agent";
+            Keys modifiers = Keys.None; string clipboard = "  O'Neil\r\n"; int reads = 0;
+            form.ReadShortcutModifiers = () => modifiers;
+            form.ReadClipboardText = () => { reads++; return clipboard; };
+            var load = Find<Button>(form, "button1"); load.PerformClick();
+            Assert(queries.Count == 1 && reads == 0 && domain.Text == "typed.agent", "Normal Call details click must not read clipboard.");
+            modifiers = Keys.Control; load.PerformClick();
+            Assert(queries.Count == 2 && reads == 1 && domain.Text == "O'Neil", "Ctrl-Call details must use trimmed clipboard text.");
+            Assert(queries.Last().Contains("lower(@domain)") && !queries.Last().Contains("O'Neil"), "Clipboard Domain ID must not be embedded into SQL.");
+            Find<TextBox>(form, "txtCallDetailId").Text = "42"; load.PerformClick();
+            Assert(queries.Last().Contains("cd.CallDetailid = '42'") && queries.Last().Contains("lower(@domain)"), "Ctrl-domain must be applied alongside exact CallDetail ID.");
+            modifiers = Keys.None; load.PerformClick();
+            Assert(!queries.Last().Contains("@domain"), "Normal exact-ID lookup must preserve existing filter behavior.");
+            modifiers = Keys.Control;
+            foreach (string invalid in new[] { "", "one\ntwo", new string('x', 65) })
+            {
+                clipboard = invalid; load.PerformClick();
+                Assert(queries.Count == 4 && domain.Text == "O'Neil", "Invalid clipboard must stop Call details without changing domain.");
+            }
+            form.ReadClipboardText = () => { throw new System.Runtime.InteropServices.ExternalException("Synthetic busy clipboard"); };
+            load.PerformClick();
+            Assert(queries.Count == 4 && Find<Label>(form, "lblStatus").Text.Contains("busy"), "Busy clipboard must stop Call details.");
+            Find<TextBox>(form, "txtCallDetailId").Clear();
+            foreach (string button in new[] { "button2", "button3", "button4" }) Find<Button>(form, button).PerformClick();
+            Assert(queries.Count == 7 && queries.Skip(4).All(query => query.Contains("lower(@domain)") && !query.Contains("O'Neil")),
+                "Summary views must parameterize current domain without clipboard access.");
+        }
+    }
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         try
         {
@@ -564,6 +907,14 @@ internal static class Program
             EmployeeLookup();
             AgentInfoAndClipboard();
             AvayaCounts();
+            GridFeedbackAndWidths();
+            AnalyticsResultTotals();
+            AnalyticsCategoriesAndSort();
+            LowLightAppearance();
+            ThemeSwitchingAndPersistence();
+            LoggingOrderAndClipboardShortcuts();
+            RecordingBatchChecks.Run();
+            S3StreamingChecks.Run();
             Console.WriteLine("PASS: " + checks + " assertions. Synthetic data only; no database connections."); return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

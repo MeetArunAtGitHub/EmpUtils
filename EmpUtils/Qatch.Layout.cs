@@ -8,6 +8,7 @@ namespace EmpUtils
     {
         private TextBox txtAni;
         private ComboBox cmbAniMatch;
+        private ComboBox cmbSortDirection;
 
         private void ConfigureAnalyticsLayout()
         {
@@ -84,6 +85,11 @@ namespace EmpUtils
             var rowLabel = new Label { Text = "Max rows", AutoSize = true, Margin = new Padding(0, 8, 5, 0) };
             txtRows.Anchor = AnchorStyles.None; txtRows.Width = 48; txtRows.Margin = new Padding(0, 5, 9, 0); txtRows.TabIndex = 0;
             actions.Controls.Add(rowLabel); actions.Controls.Add(txtRows);
+            actions.Controls.Add(new Label { Text = "Sort", AutoSize = true, Margin = new Padding(0, 8, 4, 0) });
+            cmbSortDirection = new ComboBox { Name = "cmbSortDirection", DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = 92, Margin = new Padding(0, 4, 8, 0) };
+            cmbSortDirection.Items.AddRange(new object[] { "Descending", "Ascending" }); cmbSortDirection.SelectedIndex = 0;
+            actions.Controls.Add(cmbSortDirection);
             StyleQueryButton(button1, "Call details", true, 1);
             StyleQueryButton(button2, "By date", false, 2);
             StyleQueryButton(button3, "By program", false, 3);
@@ -95,6 +101,7 @@ namespace EmpUtils
             {
                 txtDomainid.Clear(); txtClient.Clear(); txtAni.Clear(); txtCallDetailId.Clear(); txtAudioFile.Clear(); txtAddlCondition.Clear();
                 cmbAniMatch.SelectedIndex = 0; chkExcludeVideoOnly.Checked = false; txtRows.Text = "200";
+                cmbSortDirection.SelectedIndex = 0;
                 ResetAnalyticsDates();
                 lblStatus.Text = "Filters reset. Select a view to load results."; txtDomainid.Focus();
             };
@@ -120,10 +127,12 @@ namespace EmpUtils
             var tips = new ToolTip(components);
             tips.SetToolTip(txtAni, "Searches cd.Phone in every view. Contains matches literal digits/text, including within a +country-code number; no % needed.");
             tips.SetToolTip(cmbAniMatch, "Contains: literal substring. Exact: the complete stored Phone value, including any +country code.");
-            tips.SetToolTip(txtCallDetailId, "Call details only. A CallDetail ID overrides date, Domain ID, Client, audio filename, and SQL condition. ANI and video exclusion still apply.");
+            tips.SetToolTip(txtCallDetailId, "Call details only. A CallDetail ID overrides date, typed Domain ID, Client, audio filename, and SQL condition. ANI/video exclusion still apply. Ctrl-click also applies the clipboard Domain ID.");
             tips.SetToolTip(txtAudioFile, "Exact audio filename; applied to Call details unless a CallDetail ID is supplied.");
             tips.SetToolTip(txtAddlCondition, "Optional SQL expression, without WHERE or AND. Call details uses cd/crd aliases; summaries use cd only.");
             tips.SetToolTip(chkExcludeVideoOnly, "Applies cd.CallId <> 99999 to all four views.");
+            tips.SetToolTip(button1, "Load call details. Hold Ctrl while clicking to use the clipboard as Domain ID; other filters remain in effect.");
+            tips.SetToolTip(cmbSortDirection, "Applied when loading, before Max rows. Details: CallDetail ID; By date: date; By program: call count; By client: date then count. Column headers also sort the loaded rows.");
             Controls.Add(root); AcceptButton = button1;
             ResumeLayout(true);
         }

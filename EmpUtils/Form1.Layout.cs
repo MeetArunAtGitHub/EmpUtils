@@ -51,6 +51,10 @@ namespace EmpUtils
             StyleHomeButton(button5, "Qadence", 88, 3);
             StyleHomeButton(button6, "Logging", 84, 4);
             navigation.Controls.AddRange(new Control[] { button4, button2, button3, button5, button6 });
+            var recordings = new Button { Name = "openRecordingBatch" };
+            StyleHomeButton(recordings, "Recordings", 97, 5);
+            recordings.Click += (sender, args) => { using (var form = new RecordingBatchForm()) form.ShowDialog(this); };
+            navigation.Controls.Add(recordings);
             header.Controls.Add(navigation, 1, 0); root.Controls.Add(header, 0, 0);
 
             var filters = new TableLayoutPanel
